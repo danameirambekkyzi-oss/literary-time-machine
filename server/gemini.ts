@@ -1,15 +1,66 @@
 import { GoogleGenAI } from '@google/genai';
 
 const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY || '';
-export const TEXT_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest';
-/** Запасные модели: если основная недоступна или исчерпала лимит, запрос уходит к следующей. */
-export const FALLBACK_MODELS = (process.env.GEMINI_FALLBACK_MODELS || 'gemini-flash-lite-latest')
-  .split(',')
-  .map((m) => m.trim())
-  .filter((m) => m && m !== TEXT_MODEL);
+/** Модели, заданные вручную (необязательно). Если не заданы или недоступны — сервер сам находит рабочие модели у Google. */
+const ENV_MODELS = [process.env.GEMINI_MODEL, ...(process.env.GEMINI_FALLBACK_MODELS || '').split(',')]
+  .map((m) => (m || '').trim())
+  .filter(Boolean);
+export const TEXT_MODEL = ENV_MODELS[0] || 'auto';
+export const FALLBACK_MODELS: string[] = [];
+
+const EXCLUDE = /tts|image|audio|live|embed|vision|computer|robotics|veo|imagen|aqa|learnlm|banana|exp-|thinking|gemma|nano|deep-?research|search/i;
+let discovered: { text: string[]; tts: string[]; at: number; error?: string } | null = null;
+
+function versionOf(name: string): number {
+  const m = /gemini-(\d+(?:\.\d+)?)/.exec(name);
+  return m ? parseFloat(m[1]) : 0;
+}
+
+/** Получить у Google список доступных этому ключу моделей и выбрать подходящие. Кэш на 1 час. */
+export async function discoverModels(force = false): Promise<{ text: string[]; tts: string[]; error?: string }> {
+  if (discovered && !force && Date.now() - discovered.at < 3600_000) return discovered;
+  const all: { name: string; actions: string[] }[] = [];
+  try {
+    const pager: any = await ai().models.list({ config: { pageSize: 200 } });
+    for await (const m of pager) all.push({ name: String(m.name || '').replace(/^models\//, ''), actions: m.supportedActions || [] });
+  } catch (e) {
+    const err = mapError(e);
+    if (err.code === 'auth' || err.code === 'not_configured') throw err;
+    discovered = { text: [], tts: [], at: Date.now(), error: err.message };
+    return discovered;
+  }
+  const gen = all.filter((m) => m.actions.length === 0 || m.actions.includes('generateContent'));
+  const score = (n: string) =>
+    versionOf(n) * 10 + (/latest/.test(n) ? 1 : 0) - (/preview/.test(n) ? 0.5 : 0) - (/lite/.test(n) ? 3 : 0);
+  const text = gen
+    .map((m) => m.name)
+    .filter((n) => /^gemini/.test(n) && /flash/.test(n) && !EXCLUDE.test(n))
+    .sort((a, b) => score(b) - score(a));
+  const tts = gen
+    .map((m) => m.name)
+    .filter((n) => /^gemini/.test(n) && /tts/.test(n))
+    .sort((a, b) => versionOf(b) - versionOf(a) - (/flash/.test(b) ? 0.1 : 0) + (/flash/.test(a) ? 0.1 : 0));
+  discovered = { text, tts, at: Date.now() };
+  return discovered;
+}
+
+/** Порядок моделей для запроса: заданные вручную (если есть), затем лучшие найденные. */
+export async function candidateModels(): Promise<string[]> {
+  const d = await discoverModels();
+  const avail = new Set(d.text);
+  const manual = d.text.length ? ENV_MODELS.filter((m) => avail.has(m)) : ENV_MODELS;
+  const list = [...manual, ...d.text.filter((m) => !manual.includes(m))];
+  if (!list.length) list.push('gemini-flash-latest', 'gemini-flash-lite-latest');
+  return list.slice(0, 4);
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 45000);
-export const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+export const TTS_MODEL = process.env.GEMINI_TTS_MODEL || '';
+async function ttsModels(): Promise<string[]> {
+  const d = await discoverModels().catch(() => ({ tts: [] as string[] }));
+  const list = [TTS_MODEL, ...d.tts].filter(Boolean);
+  return [...new Set(list)].slice(0, 3);
+}
 
 let client: GoogleGenAI | null = null;
 export function aiConfigured(): boolean {
@@ -90,7 +141,8 @@ interface GenerateOpts {
  */
 export async function generate(opts: GenerateOpts): Promise<string> {
   let last: AiError | null = null;
-  for (const model of [TEXT_MODEL, ...FALLBACK_MODELS]) {
+  const models = await candidateModels();
+  for (const model of models) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         return await generateOnce(model, opts);
@@ -104,6 +156,7 @@ export async function generate(opts: GenerateOpts): Promise<string> {
       }
     }
   }
+  if (last?.code === 'model') discovered = null; // при следующем запросе список моделей обновится
   throw last ?? new AiError('upstream', 'Сервис ИИ временно недоступен. Повторите попытку.');
 }
 
@@ -131,10 +184,26 @@ function toPlayable(a: { data: string; mime?: string; rate?: number }): { data: 
  * generateContent со speechConfig (для моделей/версий API, где он поддерживается).
  */
 export async function synthesize(text: string, voice: string): Promise<{ data: Buffer; mime: string }> {
+  const models = await ttsModels();
+  if (!models.length) throw new AiError('model', 'Модель озвучивания Gemini недоступна для этого ключа.');
+  let last: unknown = null;
+  for (const model of models) {
+    try {
+      return await synthesizeWith(model, text, voice);
+    } catch (e) {
+      last = e;
+      const err = mapError(e);
+      if (err.code === 'auth' || err.code === 'not_configured') throw err;
+    }
+  }
+  throw mapError(last);
+}
+
+async function synthesizeWith(model: string, text: string, voice: string): Promise<{ data: Buffer; mime: string }> {
   let firstError: unknown = null;
   try {
     const it: any = await (ai() as any).interactions.create({
-      model: TTS_MODEL,
+      model,
       input: text,
       response_modalities: ['audio'],
       generation_config: { speech_config: [{ voice, language: 'ru' }] },
@@ -148,19 +217,19 @@ export async function synthesize(text: string, voice: string): Promise<{ data: B
   }
   try {
     const res = await ai().models.generateContent({
-      model: TTS_MODEL,
+      model,
       contents: [{ role: 'user', parts: [{ text }] }],
       config: {
         responseModalities: ['AUDIO'],
-        speechConfig: { languageCode: 'ru', voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
       },
     });
     const a = findAudio(res.candidates?.[0]?.content?.parts);
     if (!a) throw new AiError('empty', 'Сервис озвучивания не вернул аудио.');
     return toPlayable(a);
   } catch (e) {
-    console.error('[tts] interactions:', String((firstError as Error)?.message || firstError).slice(0, 300));
-    throw mapError(e);
+    console.error(`[tts] ${model} interactions:`, scrub(String((firstError as Error)?.message || firstError)));
+    throw e;
   }
 }
 
@@ -183,6 +252,11 @@ function pcmToWav(pcm: Buffer, sampleRate: number, channels = 1, bits = 16): Buf
   return Buffer.concat([header, pcm]);
 }
 
+/** Убрать из текста ошибки всё, похожее на ключ. */
+export function scrub(x: string): string {
+  return x.replace(/AIza[0-9A-Za-z_-]{10,}/g, '***').replace(/key=[^&\s"]+/gi, 'key=***').slice(0, 300);
+}
+
 /** Самопроверка одной модели: короткий реальный запрос. Ключ в ответ не попадает. */
 export async function probe(model: string): Promise<{ model: string; ok: boolean; ms: number; detail: string }> {
   const t = Date.now();
@@ -190,6 +264,6 @@ export async function probe(model: string): Promise<{ model: string; ok: boolean
     const text = await generateOnce(model, { system: 'Отвечай одним словом по-русски.', messages: [{ role: 'user', text: 'Скажи «работает».' }], maxOutputTokens: 256 });
     return { model, ok: true, ms: Date.now() - t, detail: text.slice(0, 60) };
   } catch (e) {
-    return { model, ok: false, ms: Date.now() - t, detail: mapError(e).message };
+    return { model, ok: false, ms: Date.now() - t, detail: `${mapError(e).message} [${scrub(String((e as Error)?.message || e))}]` };
   }
 }

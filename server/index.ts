@@ -2,7 +2,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'node:path';
 import fs from 'node:fs';
 import { characterById } from '../shared/characters';
-import { aiConfigured, generate, synthesize, probe, AiError, TEXT_MODEL, FALLBACK_MODELS, type ChatMsg } from './gemini';
+import { aiConfigured, generate, synthesize, probe, discoverModels, candidateModels, AiError, TEXT_MODEL, type ChatMsg } from './gemini';
 import { buildCharacterPrompt, ASSISTANT_PROMPT, buildAnalysisPrompt, ANALYSIS_TYPES, buildTranslatePrompt } from './prompts';
 import * as store from './store';
 
@@ -64,9 +64,19 @@ app.get('/api/selftest', rateLimit(5, 60_000), async (_req, res) => {
   if (!aiConfigured()) {
     rows = '<p class="bad">❌ Ключ GEMINI_API_KEY на сервере не задан. Добавьте его в настройках хостинга (Environment) и перезапустите сервис.</p>';
   } else {
-    const results = await Promise.all([TEXT_MODEL, ...FALLBACK_MODELS].map((m) => probe(m)));
+    let found = '';
+    try {
+      const d = await discoverModels(true);
+      found = d.error
+        ? `<p class="bad">Список моделей получить не удалось: ${esc(d.error)}</p>`
+        : `<p>Найдено моделей для текста: ${d.text.length} (${esc(d.text.slice(0, 6).join(', ') || '—')}); для озвучки: ${d.tts.length} (${esc(d.tts.slice(0, 3).join(', ') || '—')}).</p>`;
+    } catch (e) {
+      found = `<p class="bad">❌ ${esc((e as Error).message)}</p>`;
+    }
+    const models = await candidateModels().catch(() => [] as string[]);
+    const results = await Promise.all(models.slice(0, 2).map((m) => probe(m)));
     anyOk = results.some((r) => r.ok);
-    rows = results
+    rows = found + results
       .map((r, i) => `<p class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✅' : '❌'} <b>${esc(r.model)}</b>${i ? ' (запасная)' : ' (основная)'} — ${r.ok ? `отвечает за ${r.ms} мс: «${esc(r.detail)}»` : esc(r.detail)}</p>`)
       .join('');
   }
