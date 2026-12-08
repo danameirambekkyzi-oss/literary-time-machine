@@ -2,7 +2,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'node:path';
 import fs from 'node:fs';
 import { characterById } from '../shared/characters';
-import { aiConfigured, generate, synthesize, AiError, TEXT_MODEL, type ChatMsg } from './gemini';
+import { aiConfigured, generate, synthesize, probe, AiError, TEXT_MODEL, FALLBACK_MODELS, type ChatMsg } from './gemini';
 import { buildCharacterPrompt, ASSISTANT_PROMPT, buildAnalysisPrompt, ANALYSIS_TYPES, buildTranslatePrompt } from './prompts';
 import * as store from './store';
 
@@ -54,6 +54,26 @@ function sendError(res: Response, e: unknown) {
 /* ---------- API ---------- */
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, ai: aiConfigured(), model: aiConfigured() ? TEXT_MODEL : null });
+});
+
+/** Страница самопроверки ИИ: /api/selftest — делает настоящий короткий запрос к каждой модели. */
+app.get('/api/selftest', rateLimit(5, 60_000), async (_req, res) => {
+  const esc = (x: string) => x.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  let rows = '';
+  let anyOk = false;
+  if (!aiConfigured()) {
+    rows = '<p class="bad">❌ Ключ GEMINI_API_KEY на сервере не задан. Добавьте его в настройках хостинга (Environment) и перезапустите сервис.</p>';
+  } else {
+    const results = await Promise.all([TEXT_MODEL, ...FALLBACK_MODELS].map((m) => probe(m)));
+    anyOk = results.some((r) => r.ok);
+    rows = results
+      .map((r, i) => `<p class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✅' : '❌'} <b>${esc(r.model)}</b>${i ? ' (запасная)' : ' (основная)'} — ${r.ok ? `отвечает за ${r.ms} мс: «${esc(r.detail)}»` : esc(r.detail)}</p>`)
+      .join('');
+  }
+  const verdict = aiConfigured() ? (anyOk ? '<h2 class="ok">ИИ-чат работает</h2>' : '<h2 class="bad">ИИ-чат сейчас не отвечает</h2>') : '<h2 class="bad">ИИ не подключён</h2>';
+  res.set('Cache-Control', 'no-store').type('html').send(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Проверка ИИ</title>
+<style>body{background:#0c0806;color:#ece1cb;font:17px/1.6 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px}h1{color:#e5c98c;font-family:Georgia,serif}.ok{color:#9fd39a}.bad{color:#f0a597}a{color:#e5c98c}</style>
+<h1>Литературная машина времени — проверка ИИ</h1>${verdict}${rows}<p><a href="/">← На сайт</a></p></html>`);
 });
 
 app.post('/api/chat/character', aiLimit, async (req, res) => {
