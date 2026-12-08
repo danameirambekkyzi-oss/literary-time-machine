@@ -32,10 +32,12 @@ export async function discoverModels(force = false): Promise<{ text: string[]; t
   const gen = all.filter((m) => m.actions.length === 0 || m.actions.includes('generateContent'));
   const score = (n: string) =>
     versionOf(n) * 10 + (/latest/.test(n) ? 1 : 0) - (/preview/.test(n) ? 0.5 : 0) - (/lite/.test(n) ? 3 : 0);
-  const text = gen
+  let text = gen
     .map((m) => m.name)
     .filter((n) => /^gemini/.test(n) && /flash/.test(n) && !EXCLUDE.test(n))
     .sort((a, b) => score(b) - score(a));
+  // старые поколения Google закрывает для новых пользователей — берём их, только если новых нет
+  if (text.some((n) => versionOf(n) >= 3)) text = text.filter((n) => versionOf(n) >= 3);
   const tts = gen
     .map((m) => m.name)
     .filter((n) => /^gemini/.test(n) && /tts/.test(n))
@@ -46,9 +48,16 @@ export async function discoverModels(force = false): Promise<{ text: string[]; t
 
 /** Перегруженные модели временно уходят в конец очереди; последняя успешная — в начало. */
 const cooldown = new Map<string, number>();
+const dead = new Set<string>();
 let lastGood = '';
-export function markBusy(model: string) {
-  cooldown.set(model, Date.now() + 120_000);
+/** Модель перегружена или исчерпала лимит: в минуту — пауза 2 мин, за день — 1 час. */
+export function markBusy(model: string, raw = '') {
+  const daily = /per.?day|PerDay|daily/i.test(raw);
+  cooldown.set(model, Date.now() + (daily ? 3600_000 : 120_000));
+  if (lastGood === model) lastGood = '';
+}
+export function markDead(model: string) {
+  dead.add(model);
   if (lastGood === model) lastGood = '';
 }
 export function markGood(model: string) {
@@ -61,12 +70,12 @@ export async function candidateModels(): Promise<string[]> {
   const d = await discoverModels();
   const avail = new Set(d.text);
   const manual = d.text.length ? ENV_MODELS.filter((m) => avail.has(m)) : ENV_MODELS;
-  let list = [...new Set([...(lastGood ? [lastGood] : []), ...manual, ...d.text])];
+  let list = [...new Set([...(lastGood ? [lastGood] : []), ...manual, ...d.text])].filter((m) => !dead.has(m));
   if (!list.length) list = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
   const now = Date.now();
   const busy = (m: string) => (cooldown.get(m) || 0) > now;
   list = [...list.filter((m) => !busy(m)), ...list.filter(busy)];
-  return list.slice(0, 6);
+  return list.slice(0, 8);
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 45000);
@@ -170,9 +179,12 @@ export async function generate(opts: GenerateOpts): Promise<string> {
         const raw = String((e as Error)?.message || '');
         console.error(`[gemini] ${model} попытка ${attempt + 1}: ${last.code}`);
         if (last.code === 'auth' || last.code === 'not_configured' || last.code === 'safety') throw last;
-        if (last.code === 'model') break; // модель недоступна — сразу к следующей
+        if (last.code === 'model') {
+          markDead(model); // модель недоступна этому ключу — больше не пробуем
+          break;
+        }
         if (/503|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED|429/i.test(raw) || last.code === 'timeout') {
-          markBusy(model); // перегружена или лимит — не ждём, переходим к следующей модели
+          markBusy(model, raw); // перегружена или лимит — не ждём, переходим к следующей модели
           break;
         }
         await sleep(600 + Math.random() * 400);
@@ -288,7 +300,9 @@ export async function probe(model: string): Promise<{ model: string; ok: boolean
     markGood(model);
     return { model, ok: true, ms: Date.now() - t, detail: text.slice(0, 60) };
   } catch (e) {
-    if (/503|UNAVAILABLE|high demand|429/i.test(String((e as Error)?.message))) markBusy(model);
+    const raw = String((e as Error)?.message);
+    if (/503|UNAVAILABLE|high demand|429/i.test(raw)) markBusy(model, raw);
+    if (mapError(e).code === 'model') markDead(model);
     return { model, ok: false, ms: Date.now() - t, detail: `${mapError(e).message} [${scrub(String((e as Error)?.message || e))}]` };
   }
 }

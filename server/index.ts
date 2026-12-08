@@ -65,7 +65,7 @@ app.get('/api/health', async (_req, res) => {
 });
 
 /** Страница самопроверки ИИ: /api/selftest — делает настоящий короткий запрос к каждой модели. */
-app.get('/api/selftest', rateLimit(5, 60_000), async (_req, res) => {
+app.get('/api/selftest', rateLimit(3, 60_000), async (_req, res) => {
   const esc = (x: string) => x.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
   let rows = '';
   let anyOk = false;
@@ -82,7 +82,13 @@ app.get('/api/selftest', rateLimit(5, 60_000), async (_req, res) => {
       found = `<p class="bad">❌ ${esc((e as Error).message)}</p>`;
     }
     const models = await candidateModels().catch(() => [] as string[]);
-    const results = await Promise.all(models.slice(0, 4).map((m) => probe(m)));
+    // проверяем по очереди и останавливаемся на первой рабочей модели — бережём лимит запросов
+    const results: Awaited<ReturnType<typeof probe>>[] = [];
+    for (const m of models.slice(0, 5)) {
+      const r = await probe(m);
+      results.push(r);
+      if (r.ok) break;
+    }
     anyOk = results.some((r) => r.ok);
     rows = found + results
       .map((r, i) => `<p class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✅' : '❌'} <b>${esc(r.model)}</b>${i ? ' (запасная)' : ' (первая в очереди)'} — ${r.ok ? `отвечает за ${r.ms} мс: «${esc(r.detail)}»` : esc(r.detail)}</p>`)
