@@ -30,7 +30,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   return data as T;
 }
 
-export interface Health { ok: boolean; ai: boolean; model: string | null }
+export interface Health { ok: boolean; ai: boolean; model: string | null; tts?: boolean }
 let healthPromise: Promise<Health> | null = null;
 export function getHealth(): Promise<Health> {
   if (DEMO) return Promise.resolve({ ok: true, ai: false, model: null });

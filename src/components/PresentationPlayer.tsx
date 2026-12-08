@@ -66,7 +66,7 @@ export function PresentationPlayer({ c }: { c: Character }) {
   // выбор источника по умолчанию
   useEffect(() => {
     if (source || !media || !health) return;
-    setSource(audioFile ? 'file' : health.ai ? 'gemini' : 'browser');
+    setSource(audioFile ? 'file' : health.ai && health.tts !== false ? 'gemini' : 'browser');
   }, [media, health, audioFile, source]);
 
   // остановка при уходе со страницы / смене героя
@@ -123,8 +123,16 @@ export function PresentationPlayer({ c }: { c: Character }) {
         await a.play();
         if (i + 1 < lines.length) fetchLine(i + 1).catch(() => {});
       } catch (e) {
+        if ('speechSynthesis' in window) {
+          // голос ИИ недоступен — без остановки продолжаем голосом браузера
+          sourceRef.current = 'browser';
+          setSource('browser');
+          setError('Голос ИИ сейчас недоступен — включён голос браузера.');
+          playLine(i);
+          return;
+        }
         setPlaying(false);
-        setError(`${(e as Error).message} Вы можете переключиться на «Голос браузера».`);
+        setError(`${(e as Error).message} Включите субтитры, чтобы читать текст.`);
       } finally {
         setLoadingLine(false);
       }
@@ -264,7 +272,7 @@ export function PresentationPlayer({ c }: { c: Character }) {
         <label className="small muted" htmlFor={`src-${c.id}`}>Голос:</label>
         <select id={`src-${c.id}`} className="select" style={{ width: 'auto', minHeight: 38 }} value={source ?? ''} onChange={(e) => changeSource(e.target.value as Source)}>
           {audioFile && <option value="file">Студийная запись</option>}
-          <option value="gemini" disabled={health ? !health.ai : true}>Голос ИИ (Gemini TTS){health && !health.ai ? ' — не подключён' : ''}</option>
+          <option value="gemini" disabled={health ? !health.ai || health.tts === false : true}>Голос ИИ (Gemini TTS){health && (!health.ai || health.tts === false) ? ' — недоступен' : ''}</option>
           <option value="browser">Голос браузера</option>
         </select>
         {source === 'browser' && browserVoiceOk === false && <span className="small" style={{ color: 'var(--err)' }}>В системе нет русского голоса — доступны субтитры.</span>}

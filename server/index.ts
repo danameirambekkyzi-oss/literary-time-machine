@@ -52,8 +52,16 @@ function sendError(res: Response, e: unknown) {
 }
 
 /* ---------- API ---------- */
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, ai: aiConfigured(), model: aiConfigured() ? TEXT_MODEL : null });
+app.get('/api/health', async (_req, res) => {
+  let tts = false;
+  if (aiConfigured()) {
+    try {
+      tts = (await discoverModels()).tts.length > 0;
+    } catch {
+      tts = false;
+    }
+  }
+  res.json({ ok: true, ai: aiConfigured(), model: aiConfigured() ? TEXT_MODEL : null, tts });
 });
 
 /** Страница самопроверки ИИ: /api/selftest — делает настоящий короткий запрос к каждой модели. */
