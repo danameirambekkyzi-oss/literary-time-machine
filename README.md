@@ -72,6 +72,6 @@ public/media/    manifest.json + портреты, видео, аудио
 1. Код лежит в GitHub-репозитории.
 2. На https://render.com войдите через GitHub → **New → Blueprint** → выберите репозиторий. Render прочитает `render.yaml` (сборка `npm run build`, запуск `npm start`).
 3. Когда Render попросит значение `GEMINI_API_KEY`, вставьте ключ из https://aistudio.google.com/apikey. Ключ хранится только в Render и в репозиторий не попадает. Без ключа сайт работает, кроме ИИ-функций.
-4. Через несколько минут сайт откроется по адресу вида `https://literary-time-machine.onrender.com`.
+4. Через несколько минут сайт откроется по адресу вида `https://literaturnaya-mashina-vremeni.onrender.com`.
 
 Бесплатный сервер засыпает через 15 минут без посетителей: перед показом откройте сайт заранее (первая загрузка — до минуты).
