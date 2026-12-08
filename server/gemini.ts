@@ -111,8 +111,10 @@ function mapError(e: unknown): AiError {
   if (e instanceof AiError) return e;
   const msg = String((e as Error)?.message || e);
   console.error('[gemini]', msg);
-  if (/API key|API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg))
+  if (/API_KEY_INVALID|API key not valid|API key expired|"code":\s*401|UNAUTHENTICATED/i.test(msg))
     return new AiError('auth', 'Ключ Gemini API недействителен или не имеет доступа к модели.');
+  // 403 по конкретной модели — эта модель недоступна ключу, но другие могут работать
+  if (/PERMISSION_DENIED|"code":\s*403/i.test(msg)) return new AiError('model', 'Эта модель Gemini недоступна для вашего ключа.');
   if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg))
     return new AiError('quota', 'Превышен лимит запросов к Gemini API. Попробуйте чуть позже.');
   if (/404|not found|NOT_FOUND/i.test(msg))
@@ -289,7 +291,7 @@ function pcmToWav(pcm: Buffer, sampleRate: number, channels = 1, bits = 16): Buf
 
 /** Убрать из текста ошибки всё, похожее на ключ. */
 export function scrub(x: string): string {
-  return x.replace(/AIza[0-9A-Za-z_-]{10,}/g, '***').replace(/key=[^&\s"]+/gi, 'key=***').slice(0, 300);
+  return x.replace(/AIza[0-9A-Za-z_-]{10,}/g, '***').replace(/key=[^&\s"]+/gi, 'key=***').slice(0, 700);
 }
 
 /** Самопроверка одной модели: короткий реальный запрос. Ключ в ответ не попадает. */
