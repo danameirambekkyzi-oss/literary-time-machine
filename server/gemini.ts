@@ -44,14 +44,29 @@ export async function discoverModels(force = false): Promise<{ text: string[]; t
   return discovered;
 }
 
-/** Порядок моделей для запроса: заданные вручную (если есть), затем лучшие найденные. */
+/** Перегруженные модели временно уходят в конец очереди; последняя успешная — в начало. */
+const cooldown = new Map<string, number>();
+let lastGood = '';
+export function markBusy(model: string) {
+  cooldown.set(model, Date.now() + 120_000);
+  if (lastGood === model) lastGood = '';
+}
+export function markGood(model: string) {
+  cooldown.delete(model);
+  lastGood = model;
+}
+
+/** Порядок моделей для запроса: последняя успешная, заданные вручную, лучшие найденные; занятые — в конце. */
 export async function candidateModels(): Promise<string[]> {
   const d = await discoverModels();
   const avail = new Set(d.text);
   const manual = d.text.length ? ENV_MODELS.filter((m) => avail.has(m)) : ENV_MODELS;
-  const list = [...manual, ...d.text.filter((m) => !manual.includes(m))];
-  if (!list.length) list.push('gemini-flash-latest', 'gemini-flash-lite-latest');
-  return list.slice(0, 4);
+  let list = [...new Set([...(lastGood ? [lastGood] : []), ...manual, ...d.text])];
+  if (!list.length) list = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+  const now = Date.now();
+  const busy = (m: string) => (cooldown.get(m) || 0) > now;
+  list = [...list.filter((m) => !busy(m)), ...list.filter(busy)];
+  return list.slice(0, 6);
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 45000);
@@ -141,18 +156,26 @@ interface GenerateOpts {
  */
 export async function generate(opts: GenerateOpts): Promise<string> {
   let last: AiError | null = null;
+  const started = Date.now();
   const models = await candidateModels();
   for (const model of models) {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (Date.now() - started > 75_000) break;
       try {
-        return await generateOnce(model, opts);
+        const text = await generateOnce(model, opts);
+        markGood(model);
+        return text;
       } catch (e) {
         last = mapError(e);
+        const raw = String((e as Error)?.message || '');
         console.error(`[gemini] ${model} попытка ${attempt + 1}: ${last.code}`);
         if (last.code === 'auth' || last.code === 'not_configured' || last.code === 'safety') throw last;
-        if (last.code === 'model') break; // модель недоступна — сразу к запасной
-        if (last.code === 'quota' && /per.?day|daily/i.test(String((e as Error)?.message))) break; // дневной лимит — к запасной
-        await sleep(800 * 2 ** attempt + Math.random() * 400);
+        if (last.code === 'model') break; // модель недоступна — сразу к следующей
+        if (/503|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED|429/i.test(raw) || last.code === 'timeout') {
+          markBusy(model); // перегружена или лимит — не ждём, переходим к следующей модели
+          break;
+        }
+        await sleep(600 + Math.random() * 400);
       }
     }
   }
@@ -262,8 +285,10 @@ export async function probe(model: string): Promise<{ model: string; ok: boolean
   const t = Date.now();
   try {
     const text = await generateOnce(model, { system: 'Отвечай одним словом по-русски.', messages: [{ role: 'user', text: 'Скажи «работает».' }], maxOutputTokens: 256 });
+    markGood(model);
     return { model, ok: true, ms: Date.now() - t, detail: text.slice(0, 60) };
   } catch (e) {
+    if (/503|UNAVAILABLE|high demand|429/i.test(String((e as Error)?.message))) markBusy(model);
     return { model, ok: false, ms: Date.now() - t, detail: `${mapError(e).message} [${scrub(String((e as Error)?.message || e))}]` };
   }
 }

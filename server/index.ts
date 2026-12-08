@@ -74,13 +74,13 @@ app.get('/api/selftest', rateLimit(5, 60_000), async (_req, res) => {
       found = `<p class="bad">❌ ${esc((e as Error).message)}</p>`;
     }
     const models = await candidateModels().catch(() => [] as string[]);
-    const results = await Promise.all(models.slice(0, 2).map((m) => probe(m)));
+    const results = await Promise.all(models.slice(0, 4).map((m) => probe(m)));
     anyOk = results.some((r) => r.ok);
     rows = found + results
-      .map((r, i) => `<p class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✅' : '❌'} <b>${esc(r.model)}</b>${i ? ' (запасная)' : ' (основная)'} — ${r.ok ? `отвечает за ${r.ms} мс: «${esc(r.detail)}»` : esc(r.detail)}</p>`)
+      .map((r, i) => `<p class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✅' : '❌'} <b>${esc(r.model)}</b>${i ? ' (запасная)' : ' (первая в очереди)'} — ${r.ok ? `отвечает за ${r.ms} мс: «${esc(r.detail)}»` : esc(r.detail)}</p>`)
       .join('');
   }
-  const verdict = aiConfigured() ? (anyOk ? '<h2 class="ok">ИИ-чат работает</h2>' : '<h2 class="bad">ИИ-чат сейчас не отвечает</h2>') : '<h2 class="bad">ИИ не подключён</h2>';
+  const verdict = aiConfigured() ? (anyOk ? '<h2 class="ok">✅ ИИ-чат работает</h2><p>Если какая-то модель помечена ❌, чат просто использует другую — это нормально.</p>' : '<h2 class="bad">ИИ-чат сейчас не отвечает</h2>') : '<h2 class="bad">ИИ не подключён</h2>';
   res.set('Cache-Control', 'no-store').type('html').send(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Проверка ИИ</title>
 <style>body{background:#0c0806;color:#ece1cb;font:17px/1.6 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px}h1{color:#e5c98c;font-family:Georgia,serif}.ok{color:#9fd39a}.bad{color:#f0a597}a{color:#e5c98c}</style>
 <h1>Литературная машина времени — проверка ИИ</h1>${verdict}${rows}<p><a href="/">← На сайт</a></p></html>`);
