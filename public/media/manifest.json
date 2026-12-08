@@ -1,0 +1,27 @@
+{
+  "_readme": "Точка подключения медиа. Положите файл в public/media/... и добавьте сюда строку — сайт подхватит его без изменения кода. Формат: portraits: { id: { src, focus } }, videos: { id: { src, poster } }, audio: { id: src }.",
+  "portraits": {
+    "bazarov": {
+      "src": "/media/portraits/bazarov.webp",
+      "focus": "52% 30%"
+    },
+    "tatiana": {
+      "src": "/media/portraits/tatiana.webp",
+      "focus": "70% 30%"
+    },
+    "pechorin": {
+      "src": "/media/portraits/pechorin.webp",
+      "focus": "74% 28%"
+    },
+    "raskolnikov": {
+      "src": "/media/portraits/raskolnikov.webp",
+      "focus": "72% 30%"
+    },
+    "natasha": {
+      "src": "/media/portraits/natasha.webp",
+      "focus": "62% 30%"
+    }
+  },
+  "videos": {},
+  "audio": {}
+}
