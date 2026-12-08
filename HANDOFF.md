@@ -13,7 +13,7 @@
 
 Учебный сайт — интерактивный цифровой литературный музей. Стиль Dark Academia: чёрный, коричневый, бордо, бежевый, золото; на главной — золотой портал времени. Полностью адаптивный (проверено на 390 px).
 
-**Код:** GitHub-репозиторий `danameirambekkyzi-oss/literary-time-machine`. **Хостинг:** Render (`render.yaml`).
+**Код:** https://github.com/danameirambekkyzi-oss/literary-time-machine (public). **Живой сайт:** https://literary-time-machine-i85k.onrender.com (Render, Web Service, Free; ключ `GEMINI_API_KEY` задан в Render → Environment). Самопроверка ИИ: `/api/selftest`.
 
 **Пробная (демо) версия без сервера:** https://claude.ai/artifact/CxsoUEwUZfeCSQYyYHnqFS (видна только владельцу, пока он не поделится через Share).
 
@@ -144,9 +144,15 @@ ID героев: `tatiana, pechorin, bazarov, raskolnikov, natasha`.
 - **Страница самопроверки:** `GET /api/selftest` — делает настоящий короткий запрос к каждой модели и пишет ✅/❌ по-русски. Ключ не показывается. Открывать после каждого деплоя.
 - Чтобы бесплатный Render не засыпал, можно настроить бесплатный пинг (например, UptimeRobot) на `/api/health` каждые 5–10 минут.
 
+### Проверено вживую на Render (8 декабря 2026)
+- Чат героев (Наташа, Раскольников), помощник, лаборатория, переводчик ru→kk — ✅ работают, ответы за 8–18 с.
+- Ключ владельца видит модели `gemini-3.8-flash … gemini-3.1-flash-lite` (9 шт.). 3.8 и 3.7 часто отвечают 503 «high demand» — сервер сам уходит на 3.6/3.5 (cooldown 2 мин, приоритет последней рабочей модели).
+- Модели TTS этому ключу недоступны → `/api/health` отдаёт `tts:false`, плеер сразу использует голос браузера.
+- Модели НЕ захардкожены: `discoverModels()` получает список у Google (кэш 1 ч). `GEMINI_MODEL` можно не задавать.
+
 ## 7. Что осталось сделать (TODO)
 
-1. **Проверить ИИ с настоящим ключом** (ещё не проверено ни разу): после деплоя открыть `/api/selftest`, затем чат героя, лабораторию, переводчик, озвучку. Если модель недоступна — поменять `GEMINI_MODEL` / `GEMINI_FALLBACK_MODELS` в Render, не в коде.
+1. Перед показом: открыть сайт за 1–2 минуты (бесплатный Render засыпает) и `/api/selftest` → должно быть «✅ ИИ-чат работает».
 3. (Необязательно) Видео героев → `public/media/videos/` + манифест.
 4. Хостинг: Render по `render.yaml` (Blueprint), ключ `GEMINI_API_KEY` вводится в панели Render. Бесплатный Render засыпает через 15 мин и стирает `data/db.json` при перезапуске.
 5. Для продакшена заменить `server/store.ts` на PostgreSQL/Firestore (сигнатуры `register / login / userByToken / saveState` сохранить).
